@@ -5,14 +5,36 @@ const net = require('node:net')
 const { InvalidArgumentError } = require('./errors')
 
 /**
+ * Strip surrounding brackets from an IPv6 literal host (e.g. "[::1]" -> "::1").
+ * Non-IPv6 inputs are returned unchanged.
+ * @param {string} address
+ * @returns {string}
+ */
+function stripIPv6Brackets (address) {
+  if (
+    address.length >= 2 &&
+    address.charCodeAt(0) === 91 &&
+    address.charCodeAt(address.length - 1) === 93
+  ) {
+    const unbracketed = address.slice(1, -1)
+    if (net.isIPv6(unbracketed)) {
+      return unbracketed
+    }
+  }
+  return address
+}
+
+/**
  * Parse an address and determine its type
  * @param {string} address - The address to parse
  * @returns {{type: number, buffer: Buffer}} Address type and buffer
  */
 function parseAddress (address) {
+  const normalizedAddress = stripIPv6Brackets(address)
+
   // Check if it's an IPv4 address
-  if (net.isIPv4(address)) {
-    const parts = address.split('.').map(Number)
+  if (net.isIPv4(normalizedAddress)) {
+    const parts = normalizedAddress.split('.').map(Number)
     return {
       type: 0x01, // IPv4
       buffer: Buffer.from(parts)
@@ -20,10 +42,10 @@ function parseAddress (address) {
   }
 
   // Check if it's an IPv6 address
-  if (net.isIPv6(address)) {
+  if (net.isIPv6(normalizedAddress)) {
     return {
       type: 0x04, // IPv6
-      buffer: parseIPv6(address)
+      buffer: parseIPv6(normalizedAddress)
     }
   }
 
@@ -46,34 +68,43 @@ function parseAddress (address) {
  */
 function parseIPv6 (address) {
   const buffer = Buffer.alloc(16)
-  const parts = address.split(':')
-  let partIndex = 0
-  let bufferIndex = 0
+  let normalizedAddress = stripIPv6Brackets(address)
+
+  // Expand an embedded IPv4 tail into the last two IPv6 groups.
+  if (normalizedAddress.includes('.')) {
+    const lastColonIndex = normalizedAddress.lastIndexOf(':')
+    const ipv4Part = normalizedAddress.slice(lastColonIndex + 1)
+
+    if (net.isIPv4(ipv4Part)) {
+      const octets = ipv4Part.split('.').map(Number)
+      const high = ((octets[0] << 8) | octets[1]).toString(16)
+      const low = ((octets[2] << 8) | octets[3]).toString(16)
+      normalizedAddress = `${normalizedAddress.slice(0, lastColonIndex)}:${high}:${low}`
+    }
+  }
 
   // Handle compressed notation (::)
-  const doubleColonIndex = address.indexOf('::')
+  const doubleColonIndex = normalizedAddress.indexOf('::')
   if (doubleColonIndex !== -1) {
-    // Count non-empty parts
-    const nonEmptyParts = parts.filter(p => p.length > 0).length
-    const skipParts = 8 - nonEmptyParts
+    const before = normalizedAddress.slice(0, doubleColonIndex)
+    const after = normalizedAddress.slice(doubleColonIndex + 2)
+    const beforeParts = before === '' ? [] : before.split(':')
+    const afterParts = after === '' ? [] : after.split(':')
 
-    for (let i = 0; i < parts.length; i++) {
-      if (parts[i] === '' && i === doubleColonIndex / 3) {
-        // Skip empty parts for ::
-        bufferIndex += skipParts * 2
-      } else if (parts[i] !== '') {
-        const value = parseInt(parts[i], 16)
-        buffer.writeUInt16BE(value, bufferIndex)
-        bufferIndex += 2
-      }
+    let bufferIndex = 0
+    for (const part of beforeParts) {
+      buffer.writeUInt16BE(parseInt(part, 16), bufferIndex)
+      bufferIndex += 2
+    }
+    bufferIndex = 16 - afterParts.length * 2
+    for (const part of afterParts) {
+      buffer.writeUInt16BE(parseInt(part, 16), bufferIndex)
+      bufferIndex += 2
     }
   } else {
-    // No compression, parse normally
-    for (const part of parts) {
-      if (part === '') continue
-      const value = parseInt(part, 16)
-      buffer.writeUInt16BE(value, partIndex * 2)
-      partIndex++
+    const parts = normalizedAddress.split(':')
+    for (let i = 0; i < parts.length; i++) {
+      buffer.writeUInt16BE(parseInt(parts[i], 16), i * 2)
     }
   }
 
@@ -195,6 +226,7 @@ function createReplyError (replyCode) {
 }
 
 module.exports = {
+  stripIPv6Brackets,
   parseAddress,
   parseIPv6,
   buildAddressBuffer,

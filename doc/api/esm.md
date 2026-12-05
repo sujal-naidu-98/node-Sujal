@@ -199,8 +199,7 @@ ES modules are resolved and cached as URLs. This means that special characters
 must be [percent-encoded][], such as `#` with `%23` and `?` with `%3F`.
 
 `file:`, `node:`, and `data:` URL schemes are supported. A specifier like
-`'https://example.com/app.js'` is not supported natively in Node.js unless using
-a [custom HTTPS loader][].
+`'https://example.com/app.js'` is not supported natively in Node.js.
 
 #### `file:` URLs
 
@@ -294,8 +293,10 @@ Node.js only supports the `type` attribute, for which it supports the following 
 | Attribute `type` | Needed for       |
 | ---------------- | ---------------- |
 | `'json'`         | [JSON modules][] |
+| `'text'`         | [Text modules][] |
 
 The `type: 'json'` attribute is mandatory when importing JSON modules.
+The `type: 'text'` attribute is mandatory when importing text modules.
 
 ## Built-in modules
 
@@ -491,8 +492,6 @@ resolutions are subject to the permitted exports resolutions within the package.
 
 * This can result in synchronous file-system operations, which
   can impact performance similarly to `require.resolve`.
-* This feature is not available within custom loaders (it would
-  create a deadlock).
 
 **Non-standard API**:
 
@@ -568,8 +567,6 @@ console.log(cjs === cjsSugar);
 
 This Module Namespace Exotic Object can be directly observed either when using
 `import * as m from 'cjs'` or a dynamic import:
-
-<!-- eslint-skip -->
 
 ```js
 import * as m from 'cjs';
@@ -709,6 +706,34 @@ exports. A cache entry is created in the CommonJS cache to avoid duplication.
 The same object is returned in CommonJS if the JSON module has already been
 imported from the same path.
 
+## Text modules
+
+<!-- YAML
+added:
+  - v26.5.0
+  - v24.19.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/67778
+    description: Text modules no longer require the `--experimental-import-text`
+                 flag.
+-->
+
+> Stability: 1.2 - Release candidate
+
+Text modules can be disabled with the [`--no-experimental-import-text`][] flag.
+
+Text files can be referenced by `import`:
+
+```js
+import message from './message.txt' with { type: 'text' };
+```
+
+The `with { type: 'text' }` syntax is mandatory; see [Import Attributes][].
+
+The imported text only exposes a `default` export whose value is the module
+source as a string.
+
 <i id="esm_experimental_wasm_modules"></i>
 
 ## Wasm modules
@@ -727,6 +752,11 @@ imports is supported.
 
 Both of these integrations are in line with the
 [ES Module Integration Proposal for WebAssembly][].
+
+When WebAssembly is unavailable in the current environment, importing a Wasm
+module throws [`ERR_WEBASSEMBLY_NOT_SUPPORTED`](errors.md#err_webassembly_not_supported).
+This also applies to source phase imports. Node.js does not provide an
+alternative implementation when WebAssembly is unavailable.
 
 ### Wasm Source Phase Imports
 
@@ -942,6 +972,12 @@ The default loader has the following properties
 * Fails on any other URL protocol
 * Fails on unknown extensions for `file:` loading
   (supports only `.cjs`, `.js`, and `.mjs`)
+
+When the [`--experimental-package-map`][] flag is enabled, bare specifier
+resolution first consults the package map configuration. If the importing
+module is within a mapped package and the specifier matches a declared
+dependency, the package map resolution takes precedence. See [Package maps][]
+for details.
 
 ### Resolution algorithm
 
@@ -1288,8 +1324,8 @@ _isImports_, _conditions_)
 ### Customizing ESM specifier resolution algorithm
 
 [Module customization hooks][] provide a mechanism for customizing the ESM
-specifier resolution algorithm. An example that provides CommonJS-style
-resolution for ESM specifiers is [commonjs-extension-resolution-loader][].
+specifier resolution algorithm, for example to provide CommonJS-style
+resolution for ESM specifiers.
 
 <!-- Note: The merve link should be kept in-sync with the deps version -->
 
@@ -1306,13 +1342,17 @@ resolution for ESM specifiers is [commonjs-extension-resolution-loader][].
 [Loading ECMAScript modules using `require()`]: modules.md#loading-ecmascript-modules-using-require
 [Module customization hooks]: module.md#customization-hooks
 [Node.js Module Resolution And Loading Algorithm]: #resolution-algorithm-specification
+[Package maps]: packages.md#package-maps
 [Source Phase Imports]: https://github.com/tc39/proposal-source-phase-imports
 [Terminology]: #terminology
+[Text modules]: #text-modules
 [URL]: https://url.spec.whatwg.org/
 [WebAssembly JS String Builtins Proposal]: https://github.com/WebAssembly/js-string-builtins
 [`"exports"`]: packages.md#exports
 [`"type"`]: packages.md#type
+[`--experimental-package-map`]: cli.md#--experimental-package-mappath
 [`--input-type`]: cli.md#--input-typetype
+[`--no-experimental-import-text`]: cli.md#--no-experimental-import-text
 [`data:` URLs]: https://developer.mozilla.org/en-US/docs/Web/URI/Reference/Schemes/data
 [`export`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Statements/export
 [`import()`]: #import-expressions
@@ -1329,8 +1369,6 @@ resolution for ESM specifiers is [commonjs-extension-resolution-loader][].
 [`process.dlopen`]: process.md#processdlopenmodule-filename-flags
 [`require(esm)`]: modules.md#loading-ecmascript-modules-using-require
 [`url.fileURLToPath()`]: url.md#urlfileurltopathurl-options
-[commonjs-extension-resolution-loader]: https://github.com/nodejs/loaders-test/tree/main/commonjs-extension-resolution-loader
-[custom https loader]: module.md#import-from-https
 [import.meta.resolve]: #importmetaresolvespecifier
 [merve]: https://github.com/anonrig/merve/tree/v1.0.0
 [percent-encoded]: url.md#percent-encoding-in-urls

@@ -10,20 +10,18 @@
 
 namespace node::crypto {
 
-// KMAC (Keccak Message Authentication Code) is available since OpenSSL 3.0.
-#if OPENSSL_VERSION_MAJOR >= 3
+#if NCRYPTO_USE_OPENSSL_PROVIDER
 
 enum class KmacVariant { KMAC128, KMAC256 };
 
 struct KmacConfig final : public MemoryRetainer {
-  CryptoJobMode job_mode;
   SignConfiguration::Mode mode;
   KeyObjectData key;
   ByteSource data;
   ByteSource signature;
   ByteSource customization;
   KmacVariant variant;
-  uint32_t length;  // Output length in bytes
+  uint32_t length;  // Output length in bits
 
   KmacConfig() = default;
 
@@ -66,13 +64,15 @@ void Initialize(Environment* env, v8::Local<v8::Object> target);
 void RegisterExternalReferences(ExternalReferenceRegistry* registry);
 }  // namespace Kmac
 
-#else
+#elif defined(OPENSSL_IS_BORINGSSL)
 // If there is no KMAC support, provide empty namespace functions.
 namespace Kmac {
 void Initialize(Environment* env, v8::Local<v8::Object> target) {}
 void RegisterExternalReferences(ExternalReferenceRegistry* registry) {}
 }  // namespace Kmac
-#endif
+#else
+#error "Unsupported crypto backend"
+#endif  // NCRYPTO_USE_OPENSSL_PROVIDER
 
 }  // namespace node::crypto
 

@@ -25,9 +25,7 @@
 #include "env-inl.h"
 #include "node_errors.h"
 #include "node_external_reference.h"
-#ifdef DEBUG
-#include <node_process-inl.h>
-#endif
+#include "node_internals.h"
 #include "tracing/traced_value.h"
 #include "util-inl.h"
 
@@ -113,8 +111,7 @@ void AsyncWrap::EmitPromiseResolve(Environment* env, double async_id) {
 }
 
 void AsyncWrap::EmitTraceAsyncStart() const {
-  if (*TRACE_EVENT_API_GET_CATEGORY_GROUP_ENABLED(
-          TRACING_CATEGORY_NODE1(async_hooks))) {
+  if (TRACE_EVENT_CATEGORY_ENABLED(TRACING_CATEGORY_NODE1(async_hooks))) {
     tracing::AsyncWrapArgs data(env()->execution_async_id(),
                                 get_trigger_async_id());
     TRACE_EVENT_NESTABLE_ASYNC_BEGIN1(TRACING_CATEGORY_NODE1(async_hooks),
@@ -293,6 +290,17 @@ void AsyncWrap::PopAsyncContext(const FunctionCallbackInfo<Value>& args) {
   args.GetReturnValue().Set(env->async_hooks()->pop_async_context(async_id));
 }
 
+// The resource of the innermost scope that skipped the id stack, if nothing
+// was pushed on the stack after it (depth is the stack length JS sees).
+static void LazyExecutionAsyncResource(
+    const v8::FunctionCallbackInfo<v8::Value>& args) {
+  Environment* env = Environment::GetCurrent(args);
+  uint32_t depth = args[0].As<v8::Uint32>()->Value();
+  InternalCallbackScope* scope = env->async_hooks()->lazy_top_;
+  if (scope != nullptr && scope->lazy_depth() == depth) {
+    args.GetReturnValue().Set(scope->lazy_resource(env->isolate()));
+  }
+}
 
 void AsyncWrap::ExecutionAsyncResource(
     const FunctionCallbackInfo<Value>& args) {
@@ -399,6 +407,10 @@ void AsyncWrap::CreatePerIsolateProperties(IsolateData* isolate_data,
   SetMethod(isolate, target, "pushAsyncContext", PushAsyncContext);
   SetMethod(isolate, target, "popAsyncContext", PopAsyncContext);
   SetMethod(isolate, target, "executionAsyncResource", ExecutionAsyncResource);
+  SetMethod(isolate,
+            target,
+            "lazyExecutionAsyncResource",
+            LazyExecutionAsyncResource);
   SetMethod(isolate, target, "clearAsyncIdStack", ClearAsyncIdStack);
   SetMethod(isolate, target, "queueDestroyAsyncId", QueueDestroyAsyncId);
   SetMethod(isolate, target, "setPromiseHooks", SetPromiseHooks);
@@ -473,6 +485,7 @@ void AsyncWrap::CreatePerContextProperties(Local<Object> target,
   SET_HOOKS_CONSTANT(kDefaultTriggerAsyncId);
   SET_HOOKS_CONSTANT(kUsesExecutionAsyncResource);
   SET_HOOKS_CONSTANT(kStackLength);
+  SET_HOOKS_CONSTANT(kLazyScopes);
 #undef SET_HOOKS_CONSTANT
   FORCE_SET_TARGET_FIELD(target, "constants", constants);
 
@@ -487,8 +500,6 @@ void AsyncWrap::CreatePerContextProperties(Local<Object> target,
 #undef FORCE_SET_TARGET_FIELD
 
   // TODO(legendecas): async hook functions are not realm-aware yet.
-  // This simply avoid overriding principal realm's functions when a
-  // ShadowRealm initializes the binding.
   realm->set_async_hooks_init_function(Local<Function>());
   realm->set_async_hooks_before_function(Local<Function>());
   realm->set_async_hooks_after_function(Local<Function>());
@@ -505,6 +516,7 @@ void AsyncWrap::RegisterExternalReferences(
   registry->Register(PushAsyncContext);
   registry->Register(PopAsyncContext);
   registry->Register(ExecutionAsyncResource);
+  registry->Register(LazyExecutionAsyncResource);
   registry->Register(ClearAsyncIdStack);
   registry->Register(QueueDestroyAsyncId);
   registry->Register(SetPromiseHooks);
@@ -677,13 +689,8 @@ MaybeLocal<Value> AsyncWrap::MakeCallback(const Local<Function> cb,
                                           Local<Value>* argv) {
   EmitTraceEventBefore();
 
-#ifdef DEBUG
-  if (context_frame().IsEmpty()) {
-    ProcessEmitWarning(env(),
-                       "MakeCallback() called without context_frame, "
-                       "likely use after destroy of AsyncWrap.");
-  }
-#endif
+  // If this check fails it indicates an use after-free.
+  DCHECK(!context_frame().IsEmpty());
 
   ProviderType provider = provider_type();
   async_context context { get_async_id(), get_trigger_async_id() };

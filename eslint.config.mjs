@@ -19,6 +19,7 @@ const { globalIgnores } = await importEslintTool('eslint/config');
 const { default: js } = await importEslintTool('@eslint/js');
 const { default: babelEslintParser } = await importEslintTool('@babel/eslint-parser');
 const babelPluginSyntaxImportSource = resolveEslintTool('@babel/plugin-syntax-import-source');
+const babelPluginImportDefer = resolveEslintTool('@babel/plugin-syntax-import-defer');
 const { default: jsdoc } = await importEslintTool('eslint-plugin-jsdoc');
 const { default: regexpPlugin } = await importEslintTool('eslint-plugin-regexp');
 const { default: markdown } = await importEslintTool('@eslint/markdown');
@@ -56,6 +57,7 @@ export default [
     'lib/punycode.js',
     'test/.tmp.*/**',
     'test/addons/??_*',
+    'tools/gyp/**',
 
     // We want to lint only a few specific fixtures folders
     'test/fixtures/*',
@@ -105,6 +107,7 @@ export default [
         babelOptions: {
           plugins: [
             babelPluginSyntaxImportSource,
+            babelPluginImportDefer,
           ],
         },
         requireConfigFile: false,
@@ -120,35 +123,38 @@ export default [
         ByteLengthQueuingStrategy: 'readonly',
         CompressionStream: 'readonly',
         CountQueuingStrategy: 'readonly',
-        CustomEvent: 'readonly',
         crypto: 'readonly',
         Crypto: 'readonly',
         CryptoKey: 'readonly',
+        CustomEvent: 'readonly',
         DecompressionStream: 'readonly',
         DisposableStack: 'readonly',
-        EventSource: 'readable',
+        EventSource: 'readonly',
         fetch: 'readonly',
         Float16Array: 'readonly',
         FormData: 'readonly',
+        localStorage: 'readonly',
         navigator: 'readonly',
         QuotaExceededError: 'readonly',
+        ReadableByteStreamController: 'readonly',
         ReadableStream: 'readonly',
-        ReadableStreamDefaultReader: 'readonly',
         ReadableStreamBYOBReader: 'readonly',
         ReadableStreamBYOBRequest: 'readonly',
-        ReadableByteStreamController: 'readonly',
         ReadableStreamDefaultController: 'readonly',
+        ReadableStreamDefaultReader: 'readonly',
         Response: 'readonly',
+        sessionStorage: 'readonly',
+        Storage: 'readonly',
+        SubtleCrypto: 'readonly',
         TextDecoderStream: 'readonly',
         TextEncoderStream: 'readonly',
         TransformStream: 'readonly',
         TransformStreamDefaultController: 'readonly',
-        ShadowRealm: 'readonly',
-        SubtleCrypto: 'readonly',
-        WritableStream: 'readonly',
-        WritableStreamDefaultWriter: 'readonly',
-        WritableStreamDefaultController: 'readonly',
         WebSocket: 'readonly',
+        Worker: 'readonly',
+        WritableStream: 'readonly',
+        WritableStreamDefaultController: 'readonly',
+        WritableStreamDefaultWriter: 'readonly',
       },
     },
   },
@@ -177,7 +183,6 @@ export default [
       'default-case-last': 'error',
       'dot-notation': 'error',
       'eqeqeq': ['error', 'smart'],
-      'func-name-matching': 'error',
       'func-style': ['error', 'declaration', { allowArrowFunctions: true }],
       'no-constant-condition': ['error', { checkLoops: false }],
       'no-constructor-return': 'error',
@@ -237,7 +242,14 @@ export default [
       'no-undef': ['error', { typeof: true }],
       'no-undef-init': 'error',
       'no-unused-expressions': ['error', { allowShortCircuit: true }],
-      'no-unused-vars': ['error', { args: 'none', caughtErrors: 'all' }],
+      'no-unused-vars': ['error', {
+        args: 'none',
+        caughtErrors: 'all',
+        varsIgnorePattern: '^_+$',
+        caughtErrorsIgnorePattern: '^_+$',
+        destructuredArrayIgnorePattern: '^_+$',
+        reportUsedIgnorePattern: true,
+      }],
       'no-use-before-define': ['error', {
         classes: true,
         functions: false,
@@ -389,12 +401,14 @@ export default [
       'node-core/no-duplicate-requires': 'error',
       'node-core/prefer-proto': 'error',
       'node-core/prefer-optional-chaining': 'error',
+      'node-core/func-name-matching': ['error', { considerPropertyDescriptor: true }],
     },
   },
   // #endregion
   // #region markdown config
   {
     files: ['**/*.md'],
+    ignores: ['CLAUDE.md'],
     plugins: {
       markdown,
     },

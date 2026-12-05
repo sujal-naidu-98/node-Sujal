@@ -3,7 +3,7 @@
 
 const common = require('../common');
 const assert = require('assert');
-const { push, text } = require('stream/iter');
+const { from, push, text } = require('stream/iter');
 
 async function testBasicWriteRead() {
   const { writer, readable } = push();
@@ -16,7 +16,7 @@ async function testBasicWriteRead() {
 }
 
 async function testMultipleWrites() {
-  const { writer, readable } = push({ highWaterMark: 10 });
+  const { writer, readable } = push({ budget: 16384 });
 
   writer.write('a');
   writer.write('b');
@@ -27,19 +27,18 @@ async function testMultipleWrites() {
   assert.strictEqual(data, 'abc');
 }
 
-async function testDesiredSize() {
-  const { writer } = push({ highWaterMark: 3 });
+async function testCanWrite() {
+  const kHalf = new Uint8Array(8192);
+  const { writer } = push({ budget: 16384 });
 
-  assert.strictEqual(writer.desiredSize, 3);
-  writer.writeSync('a');
-  assert.strictEqual(writer.desiredSize, 2);
-  writer.writeSync('b');
-  assert.strictEqual(writer.desiredSize, 1);
-  writer.writeSync('c');
-  assert.strictEqual(writer.desiredSize, 0);
+  assert.strictEqual(writer.canWrite, true);
+  writer.writeSync(kHalf);
+  assert.strictEqual(writer.canWrite, true);  // 8192 < 16384
+  writer.writeSync(kHalf);
+  assert.strictEqual(writer.canWrite, false); // 16384 >= 16384
 
   writer.end();
-  assert.strictEqual(writer.desiredSize, null);
+  assert.strictEqual(writer.canWrite, null);
 }
 
 async function testWriterEnd() {
@@ -65,7 +64,6 @@ async function testWriterFail() {
 
   await assert.rejects(
     async () => {
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of readable) {
         assert.fail('Should not reach here');
       }
@@ -75,20 +73,19 @@ async function testWriterFail() {
 }
 
 async function testConsumerBreak() {
-  const { writer, readable } = push({ highWaterMark: 10 });
+  const { writer, readable } = push({ budget: 16384 });
 
   writer.writeSync('a');
   writer.writeSync('b');
   writer.writeSync('c');
 
   // Break after first batch
-  // eslint-disable-next-line no-unused-vars
   for await (const _ of readable) {
     break;
   }
 
-  // Writer should now see null desiredSize
-  assert.strictEqual(writer.desiredSize, null);
+  // Writer should now see null canWrite
+  assert.strictEqual(writer.canWrite, null);
 }
 
 async function testAbortSignal() {
@@ -99,7 +96,6 @@ async function testAbortSignal() {
 
   await assert.rejects(
     async () => {
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of readable) {
         assert.fail('Should not reach here');
       }
@@ -108,12 +104,19 @@ async function testAbortSignal() {
   );
 }
 
-async function testPreAbortedSignal() {
+async function testAbortSignalReason() {
+  const reason = 'test reason';
   const ac = new AbortController();
-  ac.abort();
-  const { readable } = push({ signal: ac.signal });
+  const { writer } = push({ signal: ac.signal });
+
+  ac.abort(reason);
+
+  await assert.rejects(writer.write('data'), (err) => err === reason);
+}
+
+async function testPreAbortedSignal() {
+  const { readable } = push({ signal: AbortSignal.abort() });
   await assert.rejects(async () => {
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of readable) {
       assert.fail('Should not reach here');
     }
@@ -121,18 +124,17 @@ async function testPreAbortedSignal() {
 }
 
 async function testConsumerBreakWriteSyncReturnsFalse() {
-  const { writer, readable } = push({ highWaterMark: 10 });
+  const { writer, readable } = push({ budget: 16384 });
   writer.writeSync('a');
 
   // Break after first batch
-  // eslint-disable-next-line no-unused-vars
   for await (const _ of readable) {
     break;
   }
 
   // After consumer break, writeSync should return false
   assert.strictEqual(writer.writeSync('b'), false);
-  assert.strictEqual(writer.desiredSize, null);
+  assert.strictEqual(writer.canWrite, null);
 }
 
 async function testPushWithTransforms() {
@@ -162,21 +164,38 @@ async function testInvalidBackpressure() {
   });
 
   // Valid values should not throw
-  for (const bp of ['strict', 'block', 'drop-oldest', 'drop-newest']) {
+  for (const bp of ['strict', 'unbounded', 'drop-oldest', 'drop-newest']) {
     push({ backpressure: bp });
+  }
+}
+
+async function testReturnValue() {
+  // return(value) resolves with `value`, read directly or through from().
+  for (const getIterator of [
+    (readable) => readable[Symbol.asyncIterator](),
+    (readable) => from(readable)[Symbol.asyncIterator](),
+  ]) {
+    const { writer, readable } = push();
+    const iterator = getIterator(readable);
+    const result = await iterator.return('value');
+    assert.strictEqual(result.done, true);
+    assert.strictEqual(result.value, 'value');
+    assert.strictEqual(writer.canWrite, null);
   }
 }
 
 Promise.all([
   testBasicWriteRead(),
   testMultipleWrites(),
-  testDesiredSize(),
+  testCanWrite(),
   testWriterEnd(),
   testWriterFail(),
   testConsumerBreak(),
   testAbortSignal(),
+  testAbortSignalReason(),
   testPreAbortedSignal(),
   testConsumerBreakWriteSyncReturnsFalse(),
   testPushWithTransforms(),
   testInvalidBackpressure(),
+  testReturnValue(),
 ]).then(common.mustCall());

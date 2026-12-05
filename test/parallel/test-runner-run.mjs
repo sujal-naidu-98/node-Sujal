@@ -15,7 +15,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
     const stream = run({ files: [] });
     stream.on('test:fail', common.mustNotCall());
     stream.on('test:pass', common.mustNotCall());
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
   });
 
@@ -23,7 +22,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
     const stream = run({ files: ['a-random-file-that-does-not-exist.js'] });
     stream.on('test:fail', common.mustCall(1));
     stream.on('test:pass', common.mustNotCall());
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
   });
 
@@ -31,7 +29,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
     const stream = run({ files: [join(testFixtures, 'default-behavior/test/random.cjs')] });
     stream.on('test:fail', common.mustNotCall());
     stream.on('test:pass', common.mustCall(1));
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
   });
 
@@ -46,7 +43,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
     stream.on('test:diagnostic', (event) => {
       diagnosticEvents.push(event);
     });
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
     assert(diagnosticEvents.length > 0, 'No diagnostic events were emitted');
     const infoEvent = diagnosticEvents.find((e) => e.level === 'info');
@@ -63,7 +59,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
     const stream = run({ files: [argPrintingFile], argv: ['--a-custom-argument'] });
     stream.on('test:fail', common.mustNotCall());
     stream.on('test:pass', common.mustCall());
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
   });
 
@@ -76,7 +71,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
     });
     stream.on('test:fail', common.mustNotCall());
     stream.on('test:pass', common.mustCall(2));
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
   });
 
@@ -84,19 +78,17 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
     const stream = run({ files: [testFixtures] });
     stream.on('test:fail', common.mustCall(1));
     stream.on('test:pass', common.mustNotCall());
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
   });
 
   it('should support timeout', async () => {
     const stream = run({ timeout: 50, files: [
-      fixtures.path('test-runner', 'plan', 'timeout-basic.mjs'),
+      fixtures.path('test-runner', 'run-timeout.mjs'),
     ] });
     stream.on('test:fail', common.mustCall((data) => {
       assert.strictEqual(data.details.error.failureType, 'testTimeoutFailure');
     }, 2));
     stream.on('test:pass', common.mustNotCall());
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
   });
 
@@ -117,7 +109,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
         }
       });
 
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of stream);
 
       assert.deepStrictEqual(cancelledFailures, [
@@ -262,7 +253,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
       }
     }, 3));
 
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
   });
 
@@ -274,7 +264,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
       ] });
       stream.on('test:fail', common.mustCall(2));
       stream.on('test:pass', common.mustNotCall());
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of stream);
     });
 
@@ -402,7 +391,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
         executedTestFiles.push(basename(passedTest.file));
       }
     });
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream) ;
 
     return executedTestFiles;
@@ -422,7 +410,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
         executionOrder.push(passedTest.name.slice('internal '.length));
       }
     });
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream) ;
 
     return executionOrder;
@@ -525,7 +512,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
       stream.on('test:pass', (passedTest) => {
         executedTestFiles.push(passedTest.file);
       });
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of stream) ;
 
       assert.deepStrictEqual(executedTestFiles, [
@@ -555,7 +541,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
       }
 
       await Promise.all(testStreams.map(async (stream) => {
-        // eslint-disable-next-line no-unused-vars
         for await (const _ of stream) ;
       }));
 
@@ -583,7 +568,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
       }
 
       await Promise.all(testStreams.map(async (stream) => {
-        // eslint-disable-next-line no-unused-vars
         for await (const _ of stream) ;
       }));
 
@@ -648,7 +632,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
       stream.on('test:diagnostic', ({ message }) => {
         diagnostics.push(message);
       });
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of stream) ;
 
       assert(
@@ -670,6 +653,14 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
       [Symbol(), {}, () => {}, 0, 1, 0n, 1n, '', '1', Promise.resolve([]), true, false]
         .forEach((globPatterns) => assert.throws(() => run({ globPatterns }), {
           code: 'ERR_INVALID_ARG_TYPE'
+        }));
+    });
+
+    it('should only allow object in options.env', () => {
+      [Symbol(), [], () => {}, 0, 1, 0n, 1n, '', '1', true, false]
+        .forEach((env) => assert.throws(() => run({ files: [], env }), {
+          code: 'ERR_INVALID_ARG_TYPE',
+          message: /The "options\.env" property must be of type object\./
         }));
     });
 
@@ -736,7 +727,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
       });
       stream.on('test:fail', common.mustNotCall());
       stream.on('test:pass', common.mustCall());
-      // eslint-disable-next-line no-unused-vars
       for await (const _ of stream);
     });
   });
@@ -748,7 +738,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
     stream.on('test:pass', common.mustCall(1));
     stream.on('test:stderr', (c) => { stderr += c.message; });
 
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
     assert.match(stderr, /Warning: node:test run\(\) is being called recursively/);
   });
@@ -760,7 +749,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
     stream.on('test:fail', common.mustNotCall());
     stream.on('test:pass', common.mustCall(1));
 
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
   });
 
@@ -776,7 +764,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
       diagnostics.push(message);
     });
 
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
     for (const entry of [
       'tests 0',
@@ -804,7 +791,6 @@ describe('require(\'node:test\').run', { concurrency: true }, () => {
       diagnostics.push(message);
     });
 
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
     for (const entry of [
       'tests 0',
@@ -831,7 +817,6 @@ describe('env', () => {
     const stream = run({ files: [join(testFixtures, 'process-env.js')], env });
     stream.on('test:fail', common.mustNotCall());
     stream.on('test:pass', common.mustCall(1));
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of stream);
     delete process.env.ABC;
   });
@@ -862,6 +847,48 @@ describe('forceExit', () => {
   });
 });
 
+describe('with isolation="none"', () => {
+  const isolationNoneFixture = fixtures.path('test-runner', 'test-runner-isolation-none.mjs');
+
+  it('should pass only to children', async () => {
+    const child = await common.spawnPromisified(process.execPath, [
+      isolationNoneFixture,
+      '--file', join(testFixtures, 'test_only.js'),
+      '--only',
+    ]);
+
+    assert.strictEqual(child.stderr, '');
+    assert.strictEqual(child.code, 0);
+    assert.match(child.stdout, /ok 1 - this should be executed/);
+    assert.match(child.stdout, /# tests 1/);
+  });
+
+  it('should skip tests not matching testNamePatterns - RegExp', async () => {
+    const child = await common.spawnPromisified(process.execPath, [
+      isolationNoneFixture,
+      '--file', join(testFixtures, 'default-behavior/test/skip_by_name.cjs'),
+      '--name-pattern', 'executed',
+    ]);
+
+    assert.strictEqual(child.stderr, '');
+    assert.strictEqual(child.code, 0);
+    assert.match(child.stdout, /ok 1 - this should be executed/);
+    assert.match(child.stdout, /# tests 1/);
+  });
+
+  it('should skip tests matching testSkipPatterns - RegExp', async () => {
+    const child = await common.spawnPromisified(process.execPath, [
+      isolationNoneFixture,
+      '--file', join(testFixtures, 'default-behavior/test/skip_by_name.cjs'),
+      '--skip-pattern', 'skipped',
+    ]);
+
+    assert.strictEqual(child.stderr, '');
+    assert.strictEqual(child.code, 0);
+    assert.match(child.stdout, /ok 1 - this should be executed/);
+    assert.match(child.stdout, /# tests 1/);
+  });
+});
 
 // exitHandler doesn't run until after the tests / after hooks finish.
 process.on('exit', () => {

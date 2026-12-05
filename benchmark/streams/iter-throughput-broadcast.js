@@ -114,7 +114,6 @@ function benchIter(chunk, numConsumers, datasize, n, totalOps) {
 
   // No-op consumer: drain all batches without collecting
   async function drain(source) {
-    // eslint-disable-next-line no-unused-vars
     for await (const _ of source) { /* drain */ }
   }
 
@@ -128,9 +127,11 @@ function benchIter(chunk, numConsumers, datasize, n, totalOps) {
     let remaining = datasize;
     while (remaining > 0) {
       const size = Math.min(remaining, chunk.length);
-      remaining -= size;
       const buf = size === chunk.length ? chunk : chunk.subarray(0, size);
-      writer.writeSync(buf);
+      if (!writer.writeSync(buf)) {
+        await writer.write(buf);
+      }
+      remaining -= size;
     }
     writer.endSync();
 

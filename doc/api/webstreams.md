@@ -106,6 +106,30 @@ For more details refer to the relevant documentation:
 
 ## API
 
+### `ReadableStreamTee(stream[, cloneForBranch2])`
+
+<!-- YAML
+added:
+ - v26.5.0
+ - v24.19.0
+-->
+
+> Stability: 1 - Experimental
+
+* `stream` {ReadableStream}
+* `cloneForBranch2` {boolean} When `true`, chunks enqueued into the second
+  branch are cloned from chunks enqueued into the first branch. **Default:**
+  `false`.
+* Returns: {ReadableStream\[]} Two {ReadableStream} branches.
+
+Runs the WHATWG `ReadableStreamTee` abstract operation on `stream`.
+
+This differs from `readableStream.tee()` only when `cloneForBranch2` is
+`true`. The `tee()` method always passes `false`, while other web platform
+specifications, such as Fetch body cloning, pass `true` so that the second
+branch receives cloned chunks and consumption of one branch cannot mutate chunks
+seen by the other.
+
 ### Class: `ReadableStream`
 
 <!-- YAML
@@ -1610,7 +1634,6 @@ added: v16.7.0
 ```mjs
 import { arrayBuffer } from 'node:stream/consumers';
 import { Readable } from 'node:stream';
-import { TextEncoder } from 'node:util';
 
 const encoder = new TextEncoder();
 const dataArray = encoder.encode('hello world from consumers!');
@@ -1624,7 +1647,6 @@ console.log(`from readable: ${data.byteLength}`);
 ```cjs
 const { arrayBuffer } = require('node:stream/consumers');
 const { Readable } = require('node:stream');
-const { TextEncoder } = require('node:util');
 
 const encoder = new TextEncoder();
 const dataArray = encoder.encode('hello world from consumers!');

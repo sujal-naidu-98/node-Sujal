@@ -28,6 +28,7 @@ using v8::ArrayBufferView;
 using v8::Boolean;
 using v8::Context;
 using v8::Data;
+using v8::DictionaryTemplate;
 using v8::EscapableHandleScope;
 using v8::Exception;
 using v8::FixedArray;
@@ -98,8 +99,7 @@ std::string ModuleCacheKey::ToString() const {
 }
 
 template <int elements_per_attribute>
-ModuleCacheKey ModuleCacheKey::From(Local<Context> context,
-                                    Local<String> specifier,
+ModuleCacheKey ModuleCacheKey::From(Local<String> specifier,
                                     Local<FixedArray> import_attributes) {
   CHECK_EQ(import_attributes->Length() % elements_per_attribute, 0);
   Isolate* isolate = Isolate::GetCurrent();
@@ -112,12 +112,11 @@ ModuleCacheKey ModuleCacheKey::From(Local<Context> context,
 
   for (int i = 0; i < import_attributes->Length();
        i += elements_per_attribute) {
-    DCHECK(DataIsString(import_attributes->Get(context, i)));
-    DCHECK(DataIsString(import_attributes->Get(context, i + 1)));
+    DCHECK(DataIsString(import_attributes->Get(i)));
+    DCHECK(DataIsString(import_attributes->Get(i + 1)));
 
-    Local<String> v8_key = import_attributes->Get(context, i).As<String>();
-    Local<String> v8_value =
-        import_attributes->Get(context, i + 1).As<String>();
+    Local<String> v8_key = import_attributes->Get(i).As<String>();
+    Local<String> v8_value = import_attributes->Get(i + 1).As<String>();
     Utf8Value key_utf8(isolate, v8_key);
     Utf8Value value_utf8(isolate, v8_value);
 
@@ -134,10 +133,8 @@ ModuleCacheKey ModuleCacheKey::From(Local<Context> context,
   return ModuleCacheKey{utf8_specifier.ToString(), attributes, hash};
 }
 
-ModuleCacheKey ModuleCacheKey::From(Local<Context> context,
-                                    Local<ModuleRequest> v8_request) {
-  return From(
-      context, v8_request->GetSpecifier(), v8_request->GetImportAttributes());
+ModuleCacheKey ModuleCacheKey::From(Local<ModuleRequest> v8_request) {
+  return From(v8_request->GetSpecifier(), v8_request->GetImportAttributes());
 }
 
 ModuleWrap::ModuleWrap(Realm* realm,
@@ -362,7 +359,7 @@ void ModuleWrap::New(const FunctionCallbackInfo<Value>& args) {
         CHECK(!can_use_builtin_cache);  // We don't use this option internally.
         Local<ArrayBufferView> cached_data_buf = args[5].As<ArrayBufferView>();
         uint8_t* data =
-            static_cast<uint8_t*>(cached_data_buf->Buffer()->Data());
+            static_cast<uint8_t*>(cached_data_buf->GetBuffer()->Data());
         user_cached_data =
             new ScriptCompiler::CachedData(data + cached_data_buf->ByteOffset(),
                                            cached_data_buf->ByteLength());
@@ -371,7 +368,7 @@ void ModuleWrap::New(const FunctionCallbackInfo<Value>& args) {
       // For embedder ESM in a SEA, use the bundled code cache if available.
       if (id_symbol == realm->isolate_data()->embedder_module_hdo() &&
           sea::IsSingleExecutable()) {
-        sea::SeaResource sea = sea::FindSingleExecutableResource();
+        const sea::SeaResource& sea = sea::FindSingleExecutableResource();
         if (sea.use_code_cache()) {
           std::string_view data = sea.code_cache.value();
           user_cached_data = new ScriptCompiler::CachedData(
@@ -559,6 +556,8 @@ ModulePhase to_phase_constant(ModuleImportPhase phase) {
   switch (phase) {
     case ModuleImportPhase::kEvaluation:
       return kEvaluationPhase;
+    case ModuleImportPhase::kDefer:
+      return kDeferPhase;
     case ModuleImportPhase::kSource:
       return kSourcePhase;
     default:
@@ -572,25 +571,26 @@ static Local<Object> createImportAttributesContainer(
     Local<FixedArray> raw_attributes,
     const int elements_per_attribute) {
   CHECK_EQ(raw_attributes->Length() % elements_per_attribute, 0);
-  size_t num_attributes = raw_attributes->Length() / elements_per_attribute;
-  LocalVector<Name> names(isolate, num_attributes);
-  LocalVector<Value> values(isolate, num_attributes);
+  Local<Context> context = realm->context();
+
+  // v8::Object::New() with a prototype argument always creates the object in
+  // dictionary mode. Null the prototype of an ordinary object instead, so that
+  // the attributes, which the loader reads for every import, get a fast map.
+  Local<Object> attributes = Object::New(isolate);
+  attributes->SetPrototype(context, Null(isolate)).Check();
 
   for (int i = 0; i < raw_attributes->Length(); i += elements_per_attribute) {
-    Local<Data> key = raw_attributes->Get(realm->context(), i);
-    Local<Data> value = raw_attributes->Get(realm->context(), i + 1);
+    Local<Data> key = raw_attributes->Get(i);
+    Local<Data> value = raw_attributes->Get(i + 1);
     DCHECK(DataIsString(key));
     DCHECK(DataIsString(value));
 
-    int idx = i / elements_per_attribute;
-    names[idx] = key.As<String>();
-    values[idx] = value.As<String>();
+    attributes
+        ->CreateDataProperty(context, key.As<String>(), value.As<String>())
+        .Check();
   }
 
-  Local<Object> attributes = Object::New(
-      isolate, Null(isolate), names.data(), values.data(), num_attributes);
-  attributes->SetIntegrityLevel(realm->context(), v8::IntegrityLevel::kFrozen)
-      .Check();
+  attributes->SetIntegrityLevel(context, v8::IntegrityLevel::kFrozen).Check();
   return attributes;
 }
 
@@ -600,10 +600,25 @@ static Local<Array> createModuleRequestsContainer(
   Local<Context> context = realm->context();
   LocalVector<Value> requests(isolate, raw_requests->Length());
 
+  // v8::Object::New() with names and values always creates the object in
+  // dictionary mode. Use a DictionaryTemplate instead so that the requests,
+  // which the loader reads for every import while linking, get a fast map.
+  Environment* env = realm->env();
+  Local<DictionaryTemplate> tmpl = env->module_request_template();
+  if (tmpl.IsEmpty()) {
+    static constexpr std::string_view names[] = {
+        "specifier",
+        "attributes",
+        "phase",
+    };
+    tmpl = DictionaryTemplate::New(isolate, names);
+    env->set_module_request_template(tmpl);
+  }
+
   for (int i = 0; i < raw_requests->Length(); i++) {
-    DCHECK(raw_requests->Get(context, i)->IsModuleRequest());
+    DCHECK(raw_requests->Get(i)->IsModuleRequest());
     Local<ModuleRequest> module_request =
-        raw_requests->Get(realm->context(), i).As<ModuleRequest>();
+        raw_requests->Get(i).As<ModuleRequest>();
 
     Local<String> specifier = module_request->GetSpecifier();
 
@@ -614,20 +629,14 @@ static Local<Array> createModuleRequestsContainer(
         createImportAttributesContainer(realm, isolate, raw_attributes, 3);
     ModuleImportPhase phase = module_request->GetPhase();
 
-    Local<Name> names[] = {
-        realm->isolate_data()->specifier_string(),
-        realm->isolate_data()->attributes_string(),
-        realm->isolate_data()->phase_string(),
-    };
-    Local<Value> values[] = {
+    MaybeLocal<Value> values[] = {
         specifier,
         attributes,
         Integer::New(isolate, to_phase_constant(phase)),
     };
-    DCHECK_EQ(arraysize(names), arraysize(values));
 
     Local<Object> request =
-        Object::New(isolate, Null(isolate), names, values, arraysize(names));
+        NewDictionaryInstanceNullProto(context, tmpl, values).ToLocalChecked();
     request->SetIntegrityLevel(context, v8::IntegrityLevel::kFrozen).Check();
 
     requests[i] = request;
@@ -691,8 +700,8 @@ void ModuleWrap::Link(const FunctionCallbackInfo<Value>& args) {
     // TODO(joyeecheung): merge this with the serializeKey() in module_map.js.
     // This currently doesn't sort the import attributes.
     Local<Value> module_value = modules_vector[i].Get(isolate);
-    ModuleCacheKey module_cache_key = ModuleCacheKey::From(
-        context, requests->Get(context, i).As<ModuleRequest>());
+    ModuleCacheKey module_cache_key =
+        ModuleCacheKey::From(requests->Get(i).As<ModuleRequest>());
     auto it = module_request_map.find(module_cache_key);
     if (it == module_request_map.end()) {
       // This is the first request with this identity, record it - any mismatch
@@ -942,23 +951,9 @@ void ModuleWrap::EvaluateSync(const FunctionCallbackInfo<Value>& args) {
     return;
   }
 
-  if (obj->HasAsyncGraph()) {
-    CHECK(env->options()->print_required_tla);
-    auto stalled_messages =
-        std::get<1>(module->GetStalledTopLevelAwaitMessages(isolate));
-    if (stalled_messages.size() != 0) {
-      for (auto& message : stalled_messages) {
-        std::string reason = "Error: unexpected top-level await at ";
-        std::string info =
-            FormatErrorMessage(isolate, context, "", message, true);
-        reason += info;
-        FPrintF(stderr, "%s\n", reason);
-      }
-    }
-    THROW_ERR_REQUIRE_ASYNC_MODULE(env, args[0], args[1]);
-    return;
-  }
-
+  // Graphs with top-level await are rejected by the caller before evaluation
+  // starts, so the promise must have been settled synchronously.
+  CHECK(!obj->HasAsyncGraph());
   CHECK_EQ(promise->State(), Promise::PromiseState::kFulfilled);
 
   args.GetReturnValue().Set(module->GetModuleNamespace());
@@ -1036,7 +1031,7 @@ void ModuleWrap::HasAsyncGraph(Local<Name> property,
   Isolate* isolate = args.GetIsolate();
   Environment* env = Environment::GetCurrent(isolate);
   ModuleWrap* obj;
-  ASSIGN_OR_RETURN_UNWRAP(&obj, args.This());
+  ASSIGN_OR_RETURN_UNWRAP(&obj, args.Holder());
 
   Local<Module> module = obj->module_.Get(isolate);
   if (module->GetStatus() < Module::kInstantiated) {
@@ -1085,12 +1080,11 @@ MaybeLocal<Object> ModuleWrap::ResolveSourceCallback(
   return module_source_object.As<Object>();
 }
 
-static std::string GetSpecifierFromModuleRequest(Local<Context> context,
-                                                 Local<Module> referrer,
+static std::string GetSpecifierFromModuleRequest(Local<Module> referrer,
                                                  size_t module_request_index) {
   Local<ModuleRequest> raw_request =
       referrer->GetModuleRequests()
-          ->Get(context, static_cast<int>(module_request_index))
+          ->Get(static_cast<int>(module_request_index))
           .As<ModuleRequest>();
   Local<String> specifier = raw_request->GetSpecifier();
   Utf8Value specifier_utf8(Isolate::GetCurrent(), specifier);
@@ -1113,14 +1107,14 @@ Maybe<ModuleWrap*> ModuleWrap::ResolveModule(Local<Context> context,
   ModuleWrap* dependent = ModuleWrap::GetFromModule(env, referrer);
   if (dependent == nullptr) {
     std::string specifier =
-        GetSpecifierFromModuleRequest(context, referrer, module_request_index);
+        GetSpecifierFromModuleRequest(referrer, module_request_index);
     THROW_ERR_VM_MODULE_LINK_FAILURE(
         env, "request for '%s' is from invalid module", specifier);
     return Nothing<ModuleWrap*>();
   }
   if (!dependent->IsLinked()) {
     std::string specifier =
-        GetSpecifierFromModuleRequest(context, referrer, module_request_index);
+        GetSpecifierFromModuleRequest(referrer, module_request_index);
     THROW_ERR_VM_MODULE_LINK_FAILURE(env,
                                      "request for '%s' can not be resolved on "
                                      "module '%s' that is not linked",
@@ -1170,7 +1164,7 @@ static MaybeLocal<Promise> ImportModuleDynamicallyWithPhase(
   // If the host-defined options are empty, get the referrer id symbol
   // from the realm global object.
   if (options->Length() == HostDefinedOptions::kLength) {
-    id = options->Get(context, HostDefinedOptions::kID).As<Symbol>();
+    id = options->Get(HostDefinedOptions::kID).As<Symbol>();
   } else if (!context->Global()
                   ->GetPrivate(context, env->host_defined_option_symbol())
                   .ToLocal(&id)) {
@@ -1250,23 +1244,32 @@ void ModuleWrap::SetImportMetaResolveInitializer(
   realm->set_host_import_meta_resolve_initializer(initializer);
 }
 
+// The import.meta lazy getters have no JavaScript function representation and
+// are not invoked in the creation context. When they are invoked in a vm
+// context, `Realm::GetCurrent(info)` returns nullptr, so retrieve the creation
+// context via the holder object instead. Throws and returns false on failure.
+static bool GetHolderCreationContext(const PropertyCallbackInfo<Value>& info,
+                                     Local<Context>* context) {
+  Local<Value> receiver_val = info.Holder();
+  if (!receiver_val->IsObject() ||
+      !receiver_val.As<Object>()->GetCreationContext().ToLocal(context)) {
+    THROW_ERR_INVALID_INVOCATION(info.GetIsolate());
+    return false;
+  }
+  return true;
+}
+
 static void ImportMetaResolveLazyGetter(
     Local<v8::Name> name, const PropertyCallbackInfo<Value>& info) {
   Isolate* isolate = info.GetIsolate();
-  Local<Value> receiver_val = info.This();
-  if (!receiver_val->IsObject()) {
-    THROW_ERR_INVALID_INVOCATION(isolate);
-    return;
-  }
-  Local<Object> receiver = receiver_val.As<Object>();
   Local<Context> context;
-  if (!receiver->GetCreationContext().ToLocal(&context)) {
-    THROW_ERR_INVALID_INVOCATION(isolate);
+  if (!GetHolderCreationContext(info, &context)) {
     return;
   }
   Realm* realm = Realm::GetCurrent(context);
   if (realm == nullptr) {
     THROW_ERR_INVALID_INVOCATION(isolate);
+    return;
   }
   Local<Function> initializer = realm->host_import_meta_resolve_initializer();
   if (initializer.IsEmpty()) {
@@ -1276,7 +1279,7 @@ static void ImportMetaResolveLazyGetter(
 
   // This should be createImportMetaResolve(). The loader argument is already
   // bound at initialization time.
-  Local<Value> args[] = {info.Data()};
+  Local<Value> args[] = {info.DataV2().As<Value>()};
   Local<Value> ret;
   if (!initializer
            ->Call(context, Undefined(realm->isolate()), arraysize(args), args)
@@ -1289,25 +1292,13 @@ static void ImportMetaResolveLazyGetter(
 static void PathHelpersLazyGetter(Local<v8::Name> name,
                                   const PropertyCallbackInfo<Value>& info) {
   Isolate* isolate = info.GetIsolate();
-  // This getter has no JavaScript function representation and is not
-  // invoked in the creation context.
-  // When this getter is invoked in a vm context, the `Realm::GetCurrent(info)`
-  // returns a nullptr and retrieve the creation context via `this` object and
-  // get the creation Realm.
-  Local<Value> receiver_val = info.This();
-  if (!receiver_val->IsObject()) {
-    THROW_ERR_INVALID_INVOCATION(isolate);
-    return;
-  }
-  Local<Object> receiver = receiver_val.As<Object>();
   Local<Context> context;
-  if (!receiver->GetCreationContext().ToLocal(&context)) {
-    THROW_ERR_INVALID_INVOCATION(isolate);
+  if (!GetHolderCreationContext(info, &context)) {
     return;
   }
   Environment* env = Environment::GetCurrent(context);
 
-  node::Utf8Value url(isolate, info.Data());
+  node::Utf8Value url(isolate, info.DataV2().As<Value>());
   auto file_url = ada::parse(url.ToStringView());
   CHECK(file_url);
   auto file_path = url::FileURLToPath(env, *file_url);
@@ -1379,7 +1370,7 @@ static Maybe<void> DefaultImportMetaObjectInitializer(Realm* realm,
   }
 
   // Set a lazy getter of import.meta.resolve - only if the initializer is set,
-  // which is only the case when run on a non-loader-hook thread.
+  // which happens once the cascaded loader has been initialized.
   Local<Function> import_meta_resolve_initializer =
       realm->host_import_meta_resolve_initializer();
   if (!import_meta_resolve_initializer.IsEmpty() &&
@@ -1527,8 +1518,6 @@ void ModuleWrap::CreateCachedData(const FunctionCallbackInfo<Value>& args) {
   CHECK(!obj->synthetic_);
 
   Local<Module> module = obj->module_.Get(isolate);
-
-  CHECK_LT(module->GetStatus(), Module::Status::kEvaluating);
 
   Local<UnboundModuleScript> unbound_module_script =
       module->GetUnboundModuleScript();
@@ -1687,6 +1676,7 @@ void ModuleWrap::CreatePerContextProperties(Local<Object> target,
   V(Module::Status, kErrored);
 
   V(ModulePhase, kEvaluationPhase);
+  V(ModulePhase, kDeferPhase);
   V(ModulePhase, kSourcePhase);
 #undef V
 }

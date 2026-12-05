@@ -1,6 +1,6 @@
 /* -----------------------------------------------------------------------
    tramp.c - Copyright (c) 2020 Madhavan T. Venkataraman
-             Copyright (c) 2022 Anthony Green
+             Copyright (c) 2022, 2026 Anthony Green
 
    API and support functions for managing statically defined closure
    trampolines.
@@ -44,12 +44,14 @@
 #include <ffi_common.h>
 
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <tramp.h>
 #ifdef __linux__
 #include <linux/limits.h>
@@ -201,49 +203,91 @@ static int tramp_table_alloc (void);
 
 #if defined (__linux__) || defined (__CYGWIN__)
 
+/* Stringify a macro value for use in a scanf field-width specifier.  */
+#define FFI_TRAMP_STR_(x) #x
+#define FFI_TRAMP_STR(x)  FFI_TRAMP_STR_(x)
+
 static int
 ffi_tramp_get_libffi (void)
 {
   FILE *fp;
-  char file[PATH_MAX], line[PATH_MAX+100], perm[10], dev[10];
+  /* `line' holds one /proc/<pid>/maps line; its path field can be up to
+     PATH_MAX bytes.  `file' holds the /proc/<pid>/maps path opened first.  */
+  char file[PATH_MAX+1], line[PATH_MAX+100], perm[10], dev[10];
   unsigned long start, end, offset, inode;
   uintptr_t addr = (uintptr_t) tramp_globals.text;
-  int nfields, found;
+  int nfields, found, path_off;
+  char *path = NULL, *nl;
+  struct stat st;
   int open_flags = O_RDONLY;
 
 #ifdef O_CLOEXEC
   open_flags |= O_CLOEXEC;
 #endif
 
-  snprintf (file, PATH_MAX, "/proc/%d/maps", getpid());
+  snprintf (file, sizeof (file), "/proc/%d/maps", getpid());
   fp = fopen (file, "r");
   if (fp == NULL)
     return 0;
 
   found = 0;
+  inode = 0;
   while (feof (fp) == 0) {
     if (fgets (line, sizeof (line), fp) == 0)
       break;
 
-    nfields = sscanf (line, "%lx-%lx %9s %lx %9s %ld %s",
-      &start, &end, perm, &offset, dev, &inode, file);
-    if (nfields != 7)
+    /*
+     * Parse the six fixed fields and record where the path begins with %n.
+     * The path is taken as the rest of the line rather than with a "%s"
+     * field because the kernel does not escape spaces in the maps name
+     * field, so "%s" would truncate a path that contains a space and libffi
+     * could open and map the wrong file (GHSA-fq46-69xf-x5gf).
+     */
+    path_off = 0;
+    nfields = sscanf (line, "%lx-%lx %9s %lx %9s %lu %n",
+      &start, &end, perm, &offset, dev, &inode, &path_off);
+    if (nfields != 6 || path_off == 0)
       continue;
 
     if (addr >= start && addr < end) {
       tramp_globals.offset = offset + (addr - start);
+      path = line + path_off;
       found = 1;
       break;
     }
   }
   fclose (fp);
 
-  if (!found)
+  if (!found || path == NULL || *path == '\0' || *path == '\n')
     return 0;
 
-  tramp_globals.fd = open (file, open_flags);
+  /* Drop the trailing newline so the path can be opened.  */
+  nl = strchr (path, '\n');
+  if (nl != NULL)
+    *nl = '\0';
+
+  tramp_globals.fd = open (path, open_flags);
   if (tramp_globals.fd == -1)
     return 0;
+
+  /*
+   * Verify that the file just opened is the file that backs the mapping we
+   * selected, by comparing its inode with the one from the maps line.
+   * Without this the path could have been replaced, or be a symlink to
+   * another file, between reading the maps line and the open, letting an
+   * attacker substitute the bytes libffi maps as executable trampoline code
+   * (GHSA-fq46-69xf-x5gf).  Only the inode is compared: the device number in
+   * /proc/<pid>/maps does not match stat(2)'s st_dev on btrfs, overlayfs and
+   * some other filesystems, so comparing st_dev would reject the real file
+   * there.  On any mismatch, fall back to the temp-file trampoline.
+   */
+  if (fstat (tramp_globals.fd, &st) != 0
+      || (unsigned long) st.st_ino != inode)
+    {
+      close (tramp_globals.fd);
+      tramp_globals.fd = -1;
+      return 0;
+    }
 
   /*
    * Allocate a trampoline table just to make sure that the trampoline code
@@ -262,6 +306,47 @@ ffi_tramp_get_libffi (void)
 
 #if defined (__linux__) || defined (__CYGWIN__)
 
+/*
+ * Every trampoline code table is a private mapping of tramp_globals.fd, so a
+ * write to the file shows up in all of them. The temporary file is opened
+ * read-write and the descriptor survives fork (), so once the code table has
+ * been written, make the file immutable: seal it (memfd) or else make it
+ * read-only for everyone but its owner and replace the descriptor with a
+ * read-only one.
+ */
+static int
+ffi_tramp_seal_temp_file (void)
+{
+  char path[64];
+  int fd;
+  int open_flags = O_RDONLY;
+
+#ifdef F_ADD_SEALS
+  if (fcntl (tramp_globals.fd, F_ADD_SEALS,
+	     F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL) == 0)
+    return 1;
+#endif
+
+#ifdef O_CLOEXEC
+  open_flags |= O_CLOEXEC;
+#endif
+
+  /* A read-only descriptor alone is not enough: a child under another uid
+     could reopen /proc/self/fd/N for writing, and a memfd is mode 0777.
+     Take away write permission first.  */
+  if (fchmod (tramp_globals.fd, S_IRUSR) != 0)
+    return 0;
+
+  snprintf (path, sizeof (path), "/proc/self/fd/%d", tramp_globals.fd);
+  fd = open (path, open_flags);
+  if (fd == -1)
+    return 0;
+
+  close (tramp_globals.fd);
+  tramp_globals.fd = fd;
+  return 1;
+}
+
 static int
 ffi_tramp_get_temp_file (void)
 {
@@ -271,11 +356,13 @@ ffi_tramp_get_temp_file (void)
   tramp_globals.fd = open_temp_exec_file ();
 
   /*
-   * Write the trampoline code table into the temporary file and allocate a
-   * trampoline table to make sure that the temporary file can be mapped.
+   * Write the trampoline code table into the temporary file, make the file
+   * read-only and allocate a trampoline table to make sure that the temporary
+   * file can be mapped.
    */
   count = write(tramp_globals.fd, tramp_globals.text, tramp_globals.map_size);
-  if (count >=0 && (size_t)count == tramp_globals.map_size && tramp_table_alloc ())
+  if (count >=0 && (size_t)count == tramp_globals.map_size
+      && ffi_tramp_seal_temp_file () && tramp_table_alloc ())
     return 1;
 
   close (tramp_globals.fd);
@@ -407,9 +494,19 @@ ffi_tramp_init (void)
     &tramp_globals.map_size);
   tramp_globals.ntramp = tramp_globals.map_size / tramp_globals.size;
 
+  /*
+   * The trampoline code table is a single, fixed-size mapping.  If the
+   * system page size is larger than that mapping, the static trampoline
+   * mechanism cannot be used.  Both values are invariant for the life of
+   * the process, so cache the FAILED verdict rather than re-running the
+   * whole initialization on every allocation.
+   */
   page_size = sysconf (_SC_PAGESIZE);
   if (page_size >= 0 && (size_t)page_size > tramp_globals.map_size)
-    return 0;
+    {
+      tramp_globals.status = TRAMP_GLOBALS_FAILED;
+      return 0;
+    }
 
   if (ffi_tramp_init_os ())
     {

@@ -5,10 +5,6 @@ if (!common.hasCrypto) {
   common.skip('missing crypto');
 }
 
-const {
-  hasOpenSSL3,
-} = require('../common/crypto');
-
 const assert = require('assert');
 const net = require('net');
 const tls = require('tls');
@@ -38,8 +34,6 @@ const errorHandler = common.mustCall((err) => {
   assert.match(err.code,
                /ERR_SSL_(WRONG_VERSION_NUMBER|PACKET_LENGTH_TOO_LONG|BAD_RECORD_TYPE)/);
   assert.strictEqual(err.library, 'SSL routines');
-  if (!hasOpenSSL3 && !process.features.openssl_is_boringssl)
-    assert.strictEqual(err.function, 'ssl3_get_record');
   assert.match(err.reason,
                /wrong[\s_]version[\s_]number|packet[\s_]length[\s_]too[\s_]long|bad[\s_]record[\s_]type/i);
   errorReceived = true;
@@ -97,11 +91,9 @@ function sendBADTLSRecord() {
     // Different OpenSSL versions send different TLS alerts when the peer
     // receives an invalid record on an established connection.
     assert.match(err.code,
-                 /ERR_SSL_(TLSV1_ALERT_PROTOCOL_VERSION|TLSV1_ALERT_RECORD_OVERFLOW|SSL\/TLS_ALERT_UNEXPECTED_MESSAGE)/);
+                 /ERR_SSL_(TLSV1_ALERT_PROTOCOL_VERSION|TLSV1_ALERT_RECORD_OVERFLOW|(SSL\/)?TLS_ALERT_UNEXPECTED_MESSAGE)/);
     assert.strictEqual(err.library, 'SSL routines');
-    if (!hasOpenSSL3 && !process.features.openssl_is_boringssl)
-      assert.strictEqual(err.function, 'ssl3_read_bytes');
     assert.match(err.reason,
-                 /tlsv1[\s_]alert[\s_]protocol[\s_]version|tlsv1[\s_]alert[\s_]record[\s_]overflow|ssl\/tls[\s_]alert[\s_]unexpected[\s_]message/i);
+                 /tlsv1[\s_]alert[\s_]protocol[\s_]version|tlsv1[\s_]alert[\s_]record[\s_]overflow|(ssl\/)?tls[\s_]alert[\s_]unexpected[\s_]message/i);
   }));
 }

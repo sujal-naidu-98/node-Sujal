@@ -586,7 +586,15 @@ int ngtcp2_transport_params_decode_versioned(int transport_params_version,
       if (decode_varint_param(&params->max_idle_timeout, &p, end) != 0) {
         return NGTCP2_ERR_MALFORMED_TRANSPORT_PARAM;
       }
-      params->max_idle_timeout *= NGTCP2_MILLISECONDS;
+      /* Because we multiply the value by NGTCP2_MILLISECONDS, the
+         maximum max_idle_timeout is 18446744073709ms ~= 213504 days.
+         If it is larger than that, it is truncated. */
+      if (params->max_idle_timeout > UINT64_MAX / NGTCP2_MILLISECONDS) {
+        params->max_idle_timeout =
+          UINT64_MAX / NGTCP2_MILLISECONDS * NGTCP2_MILLISECONDS;
+      } else {
+        params->max_idle_timeout *= NGTCP2_MILLISECONDS;
+      }
       break;
     case NGTCP2_TRANSPORT_PARAM_MAX_UDP_PAYLOAD_SIZE:
       if (decode_varint_param(&params->max_udp_payload_size, &p, end) != 0) {
@@ -733,7 +741,7 @@ int ngtcp2_transport_params_decode_versioned(int transport_params_version,
       if ((size_t)(end - p) < valuelen) {
         return NGTCP2_ERR_MALFORMED_TRANSPORT_PARAM;
       }
-      if (valuelen < sizeof(uint32_t) || (valuelen & 0x3)) {
+      if (valuelen < sizeof(uint32_t) || (valuelen & 0x3U)) {
         return NGTCP2_ERR_MALFORMED_TRANSPORT_PARAM;
       }
       p = ngtcp2_get_uint32be(&params->version_info.chosen_version, p);
